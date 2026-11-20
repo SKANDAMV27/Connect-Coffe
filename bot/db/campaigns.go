@@ -42,6 +42,9 @@ type Campaign struct {
 	// The most contacts the paid template may go to; 0 means as many as
 	// Meta's daily limit has left.
 	MaxPaid int `json:"max_paid"`
+	// For a retry: "batch" sends to the ones held back by the daily limit,
+	// "failed" to the ones WhatsApp did not deliver; empty (older) both.
+	RetryKind string `json:"retry_kind"`
 	// Nil for campaigns sent before delivery was tracked.
 	Delivery *DeliveryCounts `json:"delivery"`
 }
@@ -95,15 +98,15 @@ func CreateCampaign(c Campaign) (int, error) {
 
 	query := `INSERT INTO campaigns
 		(type, question, option_a, option_b, option_c, correct_answer, explanation, youtube_link, image_url, caption, scheduled_at, buttons,
-		 template_name, template_lang, retry_of, max_paid)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,NULLIF($13, ''),NULLIF($14, ''),NULLIF($15, 0),NULLIF($16, 0))
+		 template_name, template_lang, retry_of, max_paid, retry_kind)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,NULLIF($13, ''),NULLIF($14, ''),NULLIF($15, 0),NULLIF($16, 0),NULLIF($17, ''))
 		RETURNING id`
 	var id int
 	err := Pool.QueryRow(context.Background(), query,
 		c.Type, c.Question, c.OptionA, c.OptionB, c.OptionC,
 		c.CorrectAnswer, c.Explanation, c.YouTubeLink,
 		c.ImageURL, c.Caption, c.ScheduledAt, buttons,
-		c.TemplateName, c.TemplateLang, c.RetryOf, c.MaxPaid,
+		c.TemplateName, c.TemplateLang, c.RetryOf, c.MaxPaid, c.RetryKind,
 	).Scan(&id)
 	return id, err
 }
@@ -114,7 +117,7 @@ func GetAllCampaigns() ([]Campaign, error) {
 		`SELECT id, type, question, option_a, option_b, option_c, correct_answer, explanation,
 		        youtube_link, image_url, caption, scheduled_at, status, total_sent, created_at,
 		        COALESCE(buttons, '[]'::jsonb), COALESCE(template_name, ''), COALESCE(template_lang, ''),
-		        COALESCE(retry_of, 0), COALESCE(max_paid, 0)
+		        COALESCE(retry_of, 0), COALESCE(max_paid, 0), COALESCE(retry_kind, '')
 		 FROM campaigns ORDER BY scheduled_at DESC`)
 	if err != nil {
 		return nil, err
@@ -128,7 +131,7 @@ func GetAllCampaigns() ([]Campaign, error) {
 		err := rows.Scan(&c.ID, &c.Type, &c.Question, &c.OptionA, &c.OptionB, &c.OptionC,
 			&c.CorrectAnswer, &c.Explanation, &c.YouTubeLink, &c.ImageURL, &c.Caption,
 			&c.ScheduledAt, &c.Status, &c.TotalSent, &c.CreatedAt, &rawButtons,
-			&c.TemplateName, &c.TemplateLang, &c.RetryOf, &c.MaxPaid)
+			&c.TemplateName, &c.TemplateLang, &c.RetryOf, &c.MaxPaid, &c.RetryKind)
 		if err != nil {
 			// Silently dropping the row hid a whole page of campaigns behind a
 			// 200 with an empty list. Skipping is still the right recovery, but
@@ -150,11 +153,11 @@ func GetCampaign(id int) (Campaign, error) {
 		`SELECT id, type, question, option_a, option_b, option_c, correct_answer, explanation,
 		        youtube_link, image_url, caption, scheduled_at, status, total_sent, created_at,
 		        COALESCE(buttons, '[]'::jsonb), COALESCE(template_name, ''), COALESCE(template_lang, ''),
-		        COALESCE(retry_of, 0), COALESCE(max_paid, 0)
+		        COALESCE(retry_of, 0), COALESCE(max_paid, 0), COALESCE(retry_kind, '')
 		 FROM campaigns WHERE id = $1`, id).Scan(&c.ID, &c.Type, &c.Question, &c.OptionA, &c.OptionB, &c.OptionC,
 		&c.CorrectAnswer, &c.Explanation, &c.YouTubeLink, &c.ImageURL, &c.Caption,
 		&c.ScheduledAt, &c.Status, &c.TotalSent, &c.CreatedAt, &rawButtons,
-		&c.TemplateName, &c.TemplateLang, &c.RetryOf, &c.MaxPaid)
+		&c.TemplateName, &c.TemplateLang, &c.RetryOf, &c.MaxPaid, &c.RetryKind)
 	if err != nil {
 		return c, err
 	}
@@ -168,7 +171,7 @@ func GetDueCampaigns() ([]Campaign, error) {
 		`SELECT id, type, question, option_a, option_b, option_c, correct_answer, explanation,
 		        youtube_link, image_url, caption, scheduled_at, status, total_sent, created_at,
 		        COALESCE(buttons, '[]'::jsonb), COALESCE(template_name, ''), COALESCE(template_lang, ''),
-		        COALESCE(retry_of, 0), COALESCE(max_paid, 0)
+		        COALESCE(retry_of, 0), COALESCE(max_paid, 0), COALESCE(retry_kind, '')
 		 FROM campaigns WHERE status = 'scheduled' AND scheduled_at <= NOW()`)
 	if err != nil {
 		return nil, err
@@ -182,7 +185,7 @@ func GetDueCampaigns() ([]Campaign, error) {
 		rows.Scan(&c.ID, &c.Type, &c.Question, &c.OptionA, &c.OptionB, &c.OptionC,
 			&c.CorrectAnswer, &c.Explanation, &c.YouTubeLink, &c.ImageURL, &c.Caption,
 			&c.ScheduledAt, &c.Status, &c.TotalSent, &c.CreatedAt, &rawButtons,
-			&c.TemplateName, &c.TemplateLang, &c.RetryOf, &c.MaxPaid)
+			&c.TemplateName, &c.TemplateLang, &c.RetryOf, &c.MaxPaid, &c.RetryKind)
 		c.Buttons = decodeButtons(c.ID, rawButtons)
 		campaigns = append(campaigns, c)
 	}
@@ -280,7 +283,7 @@ func GetCampaignsPaginated(limit, offset int, start, end string) ([]Campaign, er
 	query := `SELECT id, type, question, option_a, option_b, option_c, correct_answer, explanation,
 		        youtube_link, image_url, caption, scheduled_at, status, total_sent, created_at,
 		        COALESCE(buttons, '[]'::jsonb), COALESCE(template_name, ''), COALESCE(template_lang, ''),
-		        COALESCE(retry_of, 0), COALESCE(max_paid, 0)
+		        COALESCE(retry_of, 0), COALESCE(max_paid, 0), COALESCE(retry_kind, '')
 		 FROM campaigns WHERE 1=1`
 	args := []interface{}{}
 	argID := 1
@@ -312,7 +315,7 @@ func GetCampaignsPaginated(limit, offset int, start, end string) ([]Campaign, er
 		err := rows.Scan(&c.ID, &c.Type, &c.Question, &c.OptionA, &c.OptionB, &c.OptionC,
 			&c.CorrectAnswer, &c.Explanation, &c.YouTubeLink, &c.ImageURL, &c.Caption,
 			&c.ScheduledAt, &c.Status, &c.TotalSent, &c.CreatedAt, &rawButtons,
-			&c.TemplateName, &c.TemplateLang, &c.RetryOf, &c.MaxPaid)
+			&c.TemplateName, &c.TemplateLang, &c.RetryOf, &c.MaxPaid, &c.RetryKind)
 		if err != nil {
 			// Silently dropping the row hid a whole page of campaigns behind a
 			// 200 with an empty list. Skipping is still the right recovery, but

@@ -25,7 +25,7 @@ const FILTERS = [
   { value: 'recent', label: 'Sent in last 24h', keep: (c) => sentRecently(c) },
   { value: 'reached', label: 'Got it', keep: (c) => reached(c) },
   { value: 'failed', label: 'Failed', keep: (c) => c.last_status === 'failed' },
-  { value: 'held', label: 'Held back', keep: (c) => c.last_status === 'skipped' },
+  { value: 'held', label: 'Waiting', keep: (c) => c.last_status === 'skipped' },
 ];
 
 /**
@@ -128,7 +128,7 @@ export default function OfferContacts({ refreshKey }) {
                 const status = c.opt_out
                   ? { label: 'Unsubscribed', badge: 'outline' }
                   : neverSent(c)
-                    ? { label: c.last_status === 'skipped' ? 'Held back' : 'Not sent yet', badge: c.last_status === 'skipped' ? 'warning' : 'outline' }
+                    ? { label: c.last_status === 'skipped' ? 'Waiting for next batch' : 'Not sent yet', badge: c.last_status === 'skipped' ? 'warning' : 'outline' }
                     : getDeliveryStatus(c.last_status);
                 const sentAt = c.last_offer_at && c.last_status !== 'skipped' ? parseISO(c.last_offer_at) : null;
                 return (

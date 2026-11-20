@@ -26,9 +26,9 @@ export const DELIVERY_STATUS = {
     description: 'WhatsApp did not deliver it.',
   },
   skipped: {
-    label: 'Held back',
+    label: 'Waiting',
     badge: 'warning',
-    description: 'Not sent, to stay inside the daily limit. Retry sends it.',
+    description: 'Not sent, to stay inside the daily limit. The next batch, 24 hours later, sends it.',
   },
   untracked: {
     label: 'Sent',
@@ -45,6 +45,17 @@ export const getDeliveryStatus = (status) =>
  * whether trying again is worth it. Codes are Meta's.
  */
 const ERRORS = {
+  130429: {
+    title: 'WhatsApp balance empty',
+    explain:
+      'WhatsApp stopped paid messages, which happens when the prepaid balance runs out. Not charged. Check WhatsApp Manager → Billing.',
+    retry: 'Top up first, then retry.',
+  },
+  131042: {
+    title: 'Payment problem',
+    explain: 'WhatsApp could not charge the account: the prepaid balance is empty or the payment method failed. Not charged.',
+    retry: 'Top up or fix the payment method in WhatsApp Manager → Billing, then retry.',
+  },
   131049: {
     title: 'Blocked by WhatsApp',
     explain:

@@ -187,6 +187,9 @@ func sendDueCampaigns() {
 				}
 			}
 			sent += broadcastTemplate(camp, send)
+			if len(held) > 0 && reason == heldDailyLimit {
+				scheduleNextBatch(camp, len(held))
+			}
 		}
 
 		if err := db.MarkCampaignSent(camp.ID, sent); err != nil {
@@ -311,7 +314,7 @@ func recordSend(campaignID int, phone, channel string, res metaResult) bool {
 // into those the free message can reach now and those only the template
 // can. Without a template, the second group cannot be reached and is left.
 func retryAudience(camp db.Campaign, inWindow []string) (free, paid []string, err error) {
-	failed, err := db.GetRetryPhones(camp.RetryOf)
+	failed, err := db.GetRetryPhones(camp.RetryOf, camp.RetryKind)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -382,4 +385,28 @@ func broadcastTemplate(camp db.Campaign, phones []string) int {
 		}
 	}
 	return sent
+}
+
+// scheduleNextBatch queues the contacts held back by the daily limit as a
+// retry of this offer, 24 hours on, when the limit has room again. That batch
+// holds back any it still cannot fit and queues the next, until everyone is
+// reached. It is timed from when this batch finished sending, plus two
+// minutes: Meta's limit is a rolling 24 hours, so a person messaged at 9:01
+// only frees up at 9:01 the next day. Each day's batch is a few minutes later.
+func scheduleNextBatch(camp db.Campaign, held int) {
+	if pending, err := db.PendingRetry(camp.ID, "batch"); err != nil || pending {
+		return
+	}
+	next := camp
+	next.ID = 0
+	next.RetryOf = camp.ID
+	next.MaxPaid = 0
+	next.RetryKind = "batch"
+	next.ScheduledAt = time.Now().Add(24*time.Hour + 2*time.Minute)
+	id, err := db.CreateCampaign(next)
+	if err != nil {
+		log.Printf("❌ [Scheduler] Campaign #%d: could not queue the next batch for %d held back: %v", camp.ID, held, err)
+		return
+	}
+	log.Printf("[Scheduler] Campaign #%d: next batch #%d for %d held back goes out %s", camp.ID, id, held, next.ScheduledAt.Format(time.RFC3339))
 }

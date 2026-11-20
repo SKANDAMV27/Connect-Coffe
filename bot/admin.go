@@ -18,12 +18,12 @@ import (
 )
 
 // retryPreview is who a retry of camp would go to if it were sent now.
-func retryPreview(camp db.Campaign) (free, paid []string, err error) {
+func retryPreview(camp db.Campaign, kind string) (free, paid []string, err error) {
 	inWindow, err := db.GetPhonesInServiceWindow()
 	if err != nil {
 		return nil, nil, err
 	}
-	return retryAudience(db.Campaign{RetryOf: camp.ID, TemplateName: camp.TemplateName}, inWindow)
+	return retryAudience(db.Campaign{RetryOf: camp.ID, TemplateName: camp.TemplateName, RetryKind: kind}, inWindow)
 }
 
 func AdminRoutes() chi.Router {
@@ -521,12 +521,12 @@ func AdminRoutes() chi.Router {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		free, paid, err := retryPreview(camp)
+		free, paid, err := retryPreview(camp, "failed")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		pending, _ := db.PendingRetry(id)
+		pending, _ := db.PendingRetry(id, "failed")
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"data":  list,
@@ -548,8 +548,8 @@ func AdminRoutes() chi.Router {
 		var body struct {
 			Amount *float64 `json:"amount"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Amount == nil || *body.Amount < 0 {
-			http.Error(w, "amount must be a number, 0 or more", http.StatusBadRequest)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Amount == nil {
+			http.Error(w, "amount must be a number", http.StatusBadRequest)
 			return
 		}
 		if err := setBalance(*body.Amount); err != nil {
@@ -590,11 +590,24 @@ func AdminRoutes() chi.Router {
 			http.Error(w, "only an offer that has been sent can be retried", http.StatusBadRequest)
 			return
 		}
-		if pending, err := db.PendingRetry(id); err != nil || pending {
-			http.Error(w, "a retry of this offer is already going out", http.StatusConflict)
+		// batch: the ones waiting on the daily limit; all: those and the
+		// failed ones; otherwise just the failed ones.
+		kind := "failed"
+		switch r.URL.Query().Get("kind") {
+		case "batch":
+			kind = "batch"
+		case "all":
+			kind = ""
+		}
+		if pending, err := db.PendingRetry(id, kind); err != nil || pending {
+			if kind == "batch" {
+				http.Error(w, "the next batch of this offer is already queued", http.StatusConflict)
+			} else {
+				http.Error(w, "a retry of this offer is already going out", http.StatusConflict)
+			}
 			return
 		}
-		free, paid, err := retryPreview(camp)
+		free, paid, err := retryPreview(camp, kind)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -620,6 +633,7 @@ func AdminRoutes() chi.Router {
 		retry.ID = 0
 		retry.RetryOf = camp.ID
 		retry.MaxPaid = 0 // the daily limit still applies
+		retry.RetryKind = kind
 		retry.ScheduledAt = time.Now()
 		newID, err := db.CreateCampaign(retry)
 		if err != nil {

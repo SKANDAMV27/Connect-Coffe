@@ -125,6 +125,10 @@ func messagingLimit() MessagingLimit {
 	return m
 }
 
+// heldDailyLimit is why a contact was held back by WhatsApp's own daily
+// limit. Those go out by themselves in the next batch, 24 hours later.
+const heldDailyLimit = "Over WhatsApp's daily limit. Goes out in the next batch, 24 hours later."
+
 // capPaid keeps the paid send within what the daily limit has left and the
 // number chosen for the offer. Contacts never sent an offer go first, then
 // the ones sent one longest ago; the rest are held back.
@@ -134,7 +138,7 @@ func capPaid(phones []string, maxPaid int) (send, held []string, reason string) 
 		left = maxPaid
 		reason = fmt.Sprintf("Above the %d chosen for this offer.", maxPaid)
 	} else {
-		reason = "Over WhatsApp's daily limit. Retry after 24 hours."
+		reason = heldDailyLimit
 	}
 	if left < 0 || len(phones) <= left {
 		return phones, nil, ""

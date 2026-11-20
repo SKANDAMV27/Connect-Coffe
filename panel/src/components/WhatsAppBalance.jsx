@@ -28,7 +28,7 @@ export default function WhatsAppBalance({ billing, onChange }) {
   const save = async (event) => {
     event.preventDefault();
     const n = Number(amount);
-    if (amount.trim() === '' || !Number.isFinite(n) || n < 0) {
+    if (amount.trim() === '' || !Number.isFinite(n)) {
       setError('Enter the balance in rupees, as WhatsApp Manager shows it.');
       return;
     }
@@ -94,7 +94,6 @@ export default function WhatsAppBalance({ billing, onChange }) {
                 <Input
                   type="number"
                   step="0.01"
-                  min="0"
                   inputMode="decimal"
                   aria-label="Balance in rupees"
                   placeholder="e.g. 999.99"

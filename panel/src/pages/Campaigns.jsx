@@ -8,6 +8,7 @@ import {
   Plus,
   Send,
   FileBarChart,
+  RotateCcw,
   Film,
   Trash2,
   X,
@@ -22,6 +23,7 @@ import {
   getWhatsAppTemplates,
   getMessagingLimit,
   getBilling,
+  retryCampaign,
 } from '../api';
 import { BUTTON_ACTIONS, actionLabel, guessAction } from '../lib/buttonActions';
 import { getBroadcastStatus } from '../lib/broadcastStatus';
@@ -33,9 +35,9 @@ import Modal from '../components/Modal';
 import ConfirmModal from '../components/ConfirmModal';
 import WhatsAppPreview, { FormattingHint } from '../components/WhatsAppPreview';
 import DeliveryReport from '../components/DeliveryReport';
-import OfferContacts from '../components/OfferContacts';
 import WhatsAppBalance from '../components/WhatsAppBalance';
 import { rupees } from '../lib/money';
+import { batchInfo, ago } from '../lib/batches';
 import { Reveal } from '../components/motion/Reveal';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -250,6 +252,8 @@ export default function Campaigns() {
 
   const [modal, setModal] = useState({ open: false, title: '', message: '', type: 'success' });
   const [confirmCancel, setConfirmCancel] = useState(null);
+  // An offer whose held-back contacts are to go out now, as the next batch.
+  const [confirmBatch, setConfirmBatch] = useState(null);
 
   // Meta's paid-message limit: different people per 24 hours, and how many
   // of those today has left. The bot holds back anyone past it.
@@ -546,6 +550,51 @@ export default function Campaigns() {
     }
   };
 
+  // Offers still going out in daily batches. A new poster shares the same
+  // daily limit, so it only reaches new people once these finish.
+  const sendingInBatches = useMemo(
+    () =>
+      campaigns
+        .filter((c) => c.status === 'scheduled' && c.retry_kind === 'batch')
+        .map((next) => {
+          const prev = campaigns.find((c) => c.id === next.retry_of);
+          return { next, waiting: prev?.delivery?.skipped || 0, title: headline(next).replace(/[*_~]/g, '').trim() };
+        }),
+    [campaigns],
+  );
+  const [pausing, setPausing] = useState(null);
+  // Pausing cancels the queued batch; Retry on its row sends the rest later.
+  const pauseBatches = async (next) => {
+    setPausing(next.id);
+    try {
+      await deleteCampaign(next.id);
+      await load(true);
+    } catch (err) {
+      console.error(err);
+      setModal({ open: true, title: 'Could not pause it', message: 'Refresh the page and try again.', type: 'error' });
+    } finally {
+      setPausing(null);
+    }
+  };
+
+  const sendNextBatch = async () => {
+    const pick = confirmBatch;
+    if (!pick) return;
+    try {
+      await retryCampaign(pick.campaign.id, pick.waiting > 0 ? (pick.failed > 0 ? 'all' : 'batch') : 'failed');
+      load();
+      loadLimit();
+    } catch (err) {
+      console.error(err);
+      setModal({
+        open: true,
+        title: 'The next batch was not sent',
+        message: typeof err.response?.data === 'string' ? err.response.data : 'Refresh the page and try again.',
+        type: 'error',
+      });
+    }
+  };
+
   // The paid part of the offer if it went now: capped by the daily limit and
   // the number chosen, and its cost if every one of them were delivered.
   const paidPlan = useMemo(() => {
@@ -563,7 +612,7 @@ export default function Campaigns() {
     if (reach === 'everyone' && paidPlan) {
       return `${audience.reachable} free, and ${paidPlan.count} as a paid template${
         paidPlan.cost != null ? ` (up to ${rupees(paidPlan.cost)})` : ''
-      }${paidPlan.held > 0 ? `; ${paidPlan.held} held back by the limit, for a retry later` : ''}. Counted as of now.`;
+      }${paidPlan.held > 0 ? `; ${paidPlan.held} wait for the next batches` : ''}. Counted as of now.`;
     }
     if (audience.reachable === 0) {
       return 'Right now nobody has messaged in the last 24 hours, so this would reach nobody.';
@@ -729,6 +778,13 @@ export default function Campaigns() {
                 const status = getBroadcastStatus(
                   campaign.status === 'scheduled' && isDue(campaign) ? 'sending' : campaign.status,
                 );
+                const batch = batchInfo(campaign, campaigns, limit?.limit || 250);
+                // Waiting: held back by the daily limit, until a later batch sends them.
+                const waiting = batch.next?.status === 'sent' ? 0 : campaign.delivery?.skipped || 0;
+                // Retry covers the failed ones, and the waiting ones unless a batch is already queued for them.
+                const retryFailed = campaign.status === 'sent' ? campaign.delivery?.failed || 0 : 0;
+                const retryWaiting = campaign.status === 'sent' && !batch.next ? waiting : 0;
+                const toRetry = retryFailed + retryWaiting;
                 return (
                   <TableRow key={campaign.id}>
                     <TableCell>
@@ -772,10 +828,25 @@ export default function Campaigns() {
                               Everyone else: template “{campaign.template_name}”
                             </p>
                           )}
-                          {campaign.retry_of > 0 && (
+                          {campaign.retry_kind === 'failed' && (
                             <p className="mt-0.5 text-[12px] leading-snug text-text-secondary">
-                              Retry of offer #{campaign.retry_of}, to the contacts it missed
+                              Resending to the ones that failed in offer #{campaign.retry_of}
                             </p>
+                          )}
+                          {batch.multi && campaign.retry_kind !== 'failed' && (
+                            <div className="mt-1.5 inline-flex flex-col gap-0.5 rounded-md bg-paper px-2 py-1 text-[12px] leading-snug">
+                              <span className="font-medium text-ink">
+                                Batch {batch.number} of {batch.totalBatches}
+                                <span className="font-normal text-text-secondary">
+                                  {' '}· {batch.sentSoFar.toLocaleString('en-IN')} of {batch.everyone.toLocaleString('en-IN')} customers sent so far
+                                </span>
+                              </span>
+                              {batch.previousSentAt && (
+                                <span className="text-text-secondary">
+                                  Batch {batch.number - 1} went out {format(batch.previousSentAt, "d MMM 'at' h:mm a")} ({ago(batch.previousSentAt)})
+                                </span>
+                              )}
+                            </div>
                           )}
                         </div>
                       </button>
@@ -800,30 +871,18 @@ export default function Campaigns() {
                           type="button"
                           onClick={() => setReport(campaign)}
                           aria-label={`Delivery report for “${headline(campaign)}”`}
-                          className="group inline-flex flex-col items-center gap-0.5 rounded-lg px-2 py-1 hover:bg-paper"
+                          className="group inline-flex flex-col items-center gap-0.5 rounded-lg px-2 py-1 text-[12px] hover:bg-paper"
                         >
                           {campaign.delivery ? (
                             <>
                               <span className="text-[13px] text-ink">
-                                <span className="font-medium text-success">{campaign.delivery.delivered}</span> of{' '}
-                                {campaign.delivery.sent} delivered
+                                <span className="font-medium text-success">{campaign.delivery.delivered}</span> delivered
                               </span>
-                              {campaign.delivery.paid_delivered > 0 && billing && (
-                                <span className="text-[12px] text-text-secondary">
-                                  ≈ {rupees(campaign.delivery.paid_delivered * billing.rate)} charged
-                                </span>
+                              <span className="text-ink">{campaign.delivery.replied || 0} replied</span>
+                              {campaign.delivery.failed > 0 && (
+                                <span className="text-danger">{campaign.delivery.failed} failed</span>
                               )}
-                              {(campaign.delivery.failed > 0 || campaign.delivery.skipped > 0) && (
-                                <span className="text-[12px]">
-                                  {campaign.delivery.failed > 0 && (
-                                    <span className="text-danger">{campaign.delivery.failed} failed</span>
-                                  )}
-                                  {campaign.delivery.failed > 0 && campaign.delivery.skipped > 0 && ' · '}
-                                  {campaign.delivery.skipped > 0 && (
-                                    <span className="text-warning">{campaign.delivery.skipped} held</span>
-                                  )}
-                                </span>
-                              )}
+                              {waiting > 0 && <span className="text-warning">{waiting} waiting</span>}
                             </>
                           ) : (
                             <span className="text-[13px]">Sent to {campaign.total_sent}</span>
@@ -834,6 +893,23 @@ export default function Campaigns() {
                         </button>
                       ) : (
                         '—'
+                      )}
+                      {batch.next && batch.next.status !== 'sent' && (
+                        <p className="mx-auto mt-1 max-w-44 text-[11px] leading-snug text-text-secondary">
+                          Next batch {format(batch.nextAt, "d MMM, h:mm a")}
+                        </p>
+                      )}
+                      {toRetry > 0 && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          className="mt-1.5"
+                          onClick={() =>
+                            setConfirmBatch({ campaign, failed: retryFailed, waiting: retryWaiting, sentAt: batch.sentAt })
+                          }
+                        >
+                          <RotateCcw /> Retry {toRetry}
+                        </Button>
                       )}
                     </TableCell>
 
@@ -895,8 +971,6 @@ export default function Campaigns() {
           )}
         </Card>
       </Reveal>
-
-      <OfferContacts refreshKey={refreshKey} />
 
       <DeliveryReport
         campaign={report}
@@ -1128,10 +1202,36 @@ export default function Campaigns() {
                           )}
                           {paidPlan?.held > 0 && (
                             <p className="text-warning">
-                              {paidPlan.held} more need the template but are over the limit. They are held back and
-                              shown in the report, ready for a retry.
+                              {paidPlan.held} more are over today’s limit. They wait and go automatically in the next
+                              batches, one a day.
                             </p>
                           )}
+                          {sendingInBatches.map(({ next, waiting, title }) => (
+                            <div
+                              key={next.id}
+                              role="alert"
+                              className="space-y-2 rounded-lg border border-warning/40 bg-warning-light px-3 py-2.5"
+                            >
+                              <p className="text-ink">
+                                <span className="font-medium">“{title}” is still sending in batches</span> —{' '}
+                                {waiting} people waiting, next batch {format(parseISO(next.scheduled_at), "d MMM, h:mm a")}.
+                                Both share WhatsApp’s {limit?.limit || 250}-a-day limit, so this poster reaches new
+                                people only after it finishes.
+                              </p>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="outline"
+                                disabled={pausing === next.id}
+                                onClick={() => pauseBatches(next)}
+                              >
+                                {pausing === next.id ? 'Pausing…' : `Pause “${title}” and send this first`}
+                              </Button>
+                              <p className="text-[11px] text-text-secondary">
+                                To finish it later, press Retry on its row in Broadcasts.
+                              </p>
+                            </div>
+                          ))}
                           {errors.maxPaid && (
                             <p role="alert" className="text-danger">{errors.maxPaid}</p>
                           )}
@@ -1243,6 +1343,35 @@ export default function Campaigns() {
           </DialogFooter>
         </form>
       </Dialog>
+
+      <ConfirmModal
+        isOpen={!!confirmBatch}
+        onClose={() => setConfirmBatch(null)}
+        onConfirm={sendNextBatch}
+        type="info"
+        title="Send it again?"
+        message={
+          confirmBatch
+            ? [
+                `“${headline(confirmBatch.campaign)}” goes again to ` +
+                  [
+                    confirmBatch.failed > 0 && `${confirmBatch.failed} failed`,
+                    confirmBatch.waiting > 0 && `${confirmBatch.waiting} waiting`,
+                  ]
+                    .filter(Boolean)
+                    .join(' and ') +
+                  '.',
+                limit && limit.left >= 0 && confirmBatch.failed + confirmBatch.waiting > limit.left
+                  ? `${limit.left} go now; the rest go automatically 24 hours later.`
+                  : '',
+                billing ? `About ${rupees(billing.rate)} for each one delivered.` : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : ''
+        }
+        confirmText="Send"
+      />
 
       <ConfirmModal
         isOpen={!!confirmCancel}

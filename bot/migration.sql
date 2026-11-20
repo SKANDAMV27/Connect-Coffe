@@ -213,3 +213,7 @@ ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS retry_of INT REFERENCES campaigns
 -- The most contacts the paid template may go to, chosen in the composer.
 -- NULL means as many as Meta's daily limit has left.
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS max_paid INT;
+
+-- What a retry sends: 'batch' = the ones held back by the daily limit,
+-- 'failed' = the ones WhatsApp did not deliver. Empty (older retries) = both.
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS retry_kind TEXT;

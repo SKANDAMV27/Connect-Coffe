@@ -15,7 +15,7 @@ import { rupees } from '../lib/money';
 const FILTERS = [
   { value: 'all', label: 'All' },
   { value: 'failed', label: 'Failed' },
-  { value: 'skipped', label: 'Held back' },
+  { value: 'skipped', label: 'Waiting' },
   { value: 'delivered', label: 'Delivered' },
   { value: 'read', label: 'Read' },
 ];
@@ -110,14 +110,14 @@ export default function DeliveryReport({ campaign, onClose, onRetried }) {
         key,
         count: 0,
         ...(r.status === 'skipped'
-          ? { title: 'Held back by the daily limit', explain: r.error, retry: 'Retry sends to them, within the limit.' }
+          ? { title: 'Waiting for the next batch', explain: `WhatsApp lets this number message ${limit?.limit > 0 ? limit.limit.toLocaleString('en-IN') : 'a set number of'} people a day.`, retry: 'They get it in the next batch, 24 hours later.' }
           : explainError(r.error_code, r.error)),
       };
       entry.count++;
       by.set(key, entry);
     }
     return [...by.values()].sort((a, b) => b.count - a.count);
-  }, [list]);
+  }, [list, limit]);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -212,7 +212,7 @@ export default function DeliveryReport({ campaign, onClose, onRetried }) {
                 tone={counts.failed ? 'danger' : undefined}
                 hint="Not charged"
               />
-              <Figure label="Held back" value={counts.skipped} hint="Over the limit, not sent" />
+              <Figure label="Waiting" value={counts.skipped} hint="Go in the next batch" />
             </div>
 
             {counts.paid > 0 && (
@@ -224,7 +224,7 @@ export default function DeliveryReport({ campaign, onClose, onRetried }) {
                     at {rupees(rate, 4)} each
                   </>
                 )}
-                . Meta charges only for the delivered ones; failed and held-back messages cost nothing.
+                . Meta charges only for the delivered ones; failed and waiting messages cost nothing.
               </p>
             )}
 
@@ -322,7 +322,7 @@ export default function DeliveryReport({ campaign, onClose, onRetried }) {
             className="space-y-2 rounded-xl border border-ink/20 bg-paper px-4 py-4 text-[13px] leading-relaxed"
           >
             <p className="font-medium text-ink">
-              Send this offer again to {retryTotal} {retryTotal === 1 ? 'contact' : 'contacts'} now?
+              Send again to the {retryTotal} that failed?
             </p>
             <ul className="list-disc space-y-0.5 pl-5 text-body-text">
               {retry.free > 0 && <li>{retry.free} free — they messaged in the last 24 hours.</li>}
@@ -334,7 +334,7 @@ export default function DeliveryReport({ campaign, onClose, onRetried }) {
               )}
               {retryHeld > 0 && (
                 <li>
-                  {retryHeld} held back: today’s limit has {limit.left} left. Retry again after 24 hours for them.
+                  {retryHeld} wait for the next batch: today’s limit has {limit.left} left.
                 </li>
               )}
             </ul>
@@ -356,11 +356,11 @@ export default function DeliveryReport({ campaign, onClose, onRetried }) {
       <DialogFooter className="justify-between">
         <p className="text-[12px] leading-relaxed text-text-secondary">
           {retry?.pending
-            ? 'A retry of this offer is going out now.'
+            ? 'The failed ones are being sent again now.'
             : retry
               ? retryTotal > 0
-                ? `${retryTotal} of the contacts it missed can be tried again now.`
-                : 'Nobody it missed can be reached again right now.'
+                ? `${retryTotal} failed and can be sent again.`
+                : 'Nothing failed that can be sent again.'
               : ''}
         </p>
         <div className="flex gap-3">
@@ -386,7 +386,7 @@ export default function DeliveryReport({ campaign, onClose, onRetried }) {
                   disabled={!retry || retry.pending || retryTotal === 0}
                 >
                   <RotateCcw />
-                  Retry {retryTotal > 0 ? retryTotal : ''} missed
+                  Retry {retryTotal > 0 ? retryTotal : ''} failed
                 </Button>
               )}
             </>

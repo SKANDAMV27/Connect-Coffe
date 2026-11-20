@@ -17,6 +17,8 @@ type DeliveryCounts struct {
 	Skipped int `json:"skipped"`
 	// Paid template messages that arrived: what Meta charges for.
 	PaidDelivered int `json:"paid_delivered"`
+	// Got it and messaged the cafe within two days of it.
+	Replied int `json:"replied"`
 }
 
 type Recipient struct {
@@ -81,8 +83,12 @@ func GetDeliveryCounts(campaignIDs []int) (map[int]DeliveryCounts, error) {
 		        COUNT(*) FILTER (WHERE status = 'read'),
 		        COUNT(*) FILTER (WHERE status = 'failed'),
 		        COUNT(*) FILTER (WHERE status = 'skipped'),
-		        COUNT(*) FILTER (WHERE channel = 'template' AND status IN ('delivered', 'read'))
-		 FROM campaign_recipients WHERE campaign_id = ANY($1)
+		        COUNT(*) FILTER (WHERE channel = 'template' AND status IN ('delivered', 'read')),
+		        COUNT(*) FILTER (WHERE status IN ('delivered', 'read') AND EXISTS (
+		            SELECT 1 FROM messages_log m
+		            WHERE m.direction = 'incoming' AND RIGHT(m.phone, 10) = RIGHT(r.phone, 10)
+		              AND m.sent_at > r.sent_at AND m.sent_at < r.sent_at + INTERVAL '48 hours'))
+		 FROM campaign_recipients r WHERE campaign_id = ANY($1)
 		 GROUP BY campaign_id`, campaignIDs)
 	if err != nil {
 		return nil, err
@@ -91,7 +97,7 @@ func GetDeliveryCounts(campaignIDs []int) (map[int]DeliveryCounts, error) {
 	for rows.Next() {
 		var id int
 		var c DeliveryCounts
-		if err := rows.Scan(&id, &c.Sent, &c.Delivered, &c.Read, &c.Failed, &c.Skipped, &c.PaidDelivered); err != nil {
+		if err := rows.Scan(&id, &c.Sent, &c.Delivered, &c.Read, &c.Failed, &c.Skipped, &c.PaidDelivered, &c.Replied); err != nil {
 			return nil, err
 		}
 		out[id] = c
@@ -133,15 +139,22 @@ const ErrorStoppedMarketing = 131050
 // GetRetryPhones returns the contacts a campaign failed to reach, or held
 // back, that a retry may try again: still subscribed, and not ones who asked
 // WhatsApp to stop the cafe's marketing. Never-sent ones come first.
-func GetRetryPhones(campaignID int) ([]string, error) {
+func GetRetryPhones(campaignID int, kind string) ([]string, error) {
+	statuses := []string{"failed", "skipped"}
+	switch kind {
+	case "batch":
+		statuses = []string{"skipped"}
+	case "failed":
+		statuses = []string{"failed"}
+	}
 	rows, err := Pool.Query(context.Background(),
 		`SELECT r.phone
 		 FROM campaign_recipients r
-		 WHERE r.campaign_id = $1 AND r.status IN ('failed', 'skipped')
-		   AND COALESCE(r.error_code, 0) <> $2
+		 WHERE r.campaign_id = $1 AND r.status = ANY($3)
+		   AND COALESCE(r.error_code, 0) NOT IN ($2, 131026) -- stopped marketing; not on WhatsApp
 		   AND EXISTS (SELECT 1 FROM contacts c
 		               WHERE RIGHT(c.phone, 10) = RIGHT(r.phone, 10) AND c.opt_out = FALSE)
-		 ORDER BY (r.status = 'skipped') DESC, r.id`, campaignID, ErrorStoppedMarketing)
+		 ORDER BY (r.status = 'skipped') DESC, r.id`, campaignID, ErrorStoppedMarketing, statuses)
 	if err != nil {
 		return nil, err
 	}
@@ -159,11 +172,12 @@ func GetRetryPhones(campaignID int) ([]string, error) {
 
 // PendingRetry reports whether a retry of the campaign is still waiting or
 // going out, so a second click does not send it twice.
-func PendingRetry(campaignID int) (bool, error) {
+func PendingRetry(campaignID int, kind string) (bool, error) {
 	var pending bool
 	err := Pool.QueryRow(context.Background(),
-		`SELECT EXISTS (SELECT 1 FROM campaigns WHERE retry_of = $1 AND status IN ('scheduled', 'sending'))`,
-		campaignID).Scan(&pending)
+		`SELECT EXISTS (SELECT 1 FROM campaigns WHERE retry_of = $1 AND status IN ('scheduled', 'sending')
+		                  AND COALESCE(retry_kind, '') = $2)`,
+		campaignID, kind).Scan(&pending)
 	return pending, err
 }
 

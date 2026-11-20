@@ -99,7 +99,8 @@ export const createCampaign = (data) => api.post('/campaigns', data);
 export const deleteCampaign = (id) => api.delete(`/campaigns/${id}`);
 export const getCampaignAnalytics = (id) => api.get(`/campaigns/${id}/analytics`);
 export const getCampaignRecipients = (id) => api.get(`/campaigns/${id}/recipients`);
-export const retryCampaign = (id) => api.post(`/campaigns/${id}/retry`);
+// kind 'batch' sends to the ones the daily limit held back; otherwise the failed ones.
+export const retryCampaign = (id, kind) => api.post(`/campaigns/${id}/retry`, null, { params: kind ? { kind } : {} });
 export const getMessagingLimit = () => api.get('/messaging-limit');
 export const getOfferContacts = () => api.get('/offer-contacts');
 export const getBilling = (fresh = false) => api.get('/billing', { params: fresh ? { fresh: 1 } : {} });
