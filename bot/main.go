@@ -167,7 +167,9 @@ func main() {
 	// Timeouts, so a slow or abandoned connection cannot hold a handler open
 	// indefinitely. ListenAndServe on its own has none of these.
 	srv := &http.Server{
-		Addr:              ":" + port,
+		// HOST is empty on Railway (all interfaces); the office server sets 127.0.0.1
+		// so only the host Caddy reaches the bot.
+		Addr:              os.Getenv("HOST") + ":" + port,
 		Handler:           r,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

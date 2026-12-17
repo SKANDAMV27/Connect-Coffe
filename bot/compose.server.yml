@@ -1,0 +1,56 @@
+# Connect Coffee WhatsApp bot on the office web server ("webserver", 122.166.114.36), next to the
+# ASKworX services. Uses the host PostgreSQL (127.0.0.1:5432) and the host Caddy (80/443): the bot
+# shares the host's network, listens on 127.0.0.1:8094, and Caddy serves
+# https://connect.askworx.in -> 127.0.0.1:8094. See docs/office-server.md.
+#
+#   docker compose -f compose.server.yml --env-file ~/connect/.env up -d --build --wait
+#
+# Run ONE copy only: the bot sends offers and broadcasts itself, so two copies (this and Railway)
+# send everything twice.
+name: connect-coffee
+
+services:
+  bot:
+    build: {context: ., dockerfile: deploy/server/Dockerfile}
+    image: connect-coffee-bot:latest
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    environment:
+      HOST: 127.0.0.1
+      PORT: ${PORT:-8094}
+      ENV: production
+      TZ: Asia/Kolkata
+      TIMEZONE: ${TIMEZONE:-Asia/Kolkata}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL to the host PostgreSQL (postgres://connect_coffee:PASS@127.0.0.1:5432/connect_coffee_db?sslmode=disable)}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET (copy it from Railway)}
+      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL, e.g. https://connect.askworx.in}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS to the admin panel's address}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      COMPANY_NAME: ${COMPANY_NAME:-Connect Speciality Coffee Roasters}
+      TEAM_WHATSAPP_NUMBER: ${TEAM_WHATSAPP_NUMBER:-}
+      ACCESS_TOKEN: ${ACCESS_TOKEN:?Set ACCESS_TOKEN (Meta)}
+      PHONE_NUMBER_ID: ${PHONE_NUMBER_ID:?Set PHONE_NUMBER_ID (Meta)}
+      WABA_ID: ${WABA_ID:-}
+      VERIFY_TOKEN: ${VERIFY_TOKEN:?Set VERIFY_TOKEN (Meta webhook)}
+      META_APP_SECRET: ${META_APP_SECRET:?Set META_APP_SECRET (Meta)}
+    # Offer and template photos/videos: Meta downloads them from PUBLIC_URL/api/uploads/...
+    volumes:
+      - bot-uploads:/app/uploads
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${PORT:-8094}/healthz"]
+      interval: 15s
+      timeout: 4s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  bot-uploads:
